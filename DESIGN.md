@@ -39,13 +39,13 @@ Insurance and marketplace claims increasingly include real photos where generati
 ## 5. Data & splits
 **Pipeline order (per sample):**
 1. **Phone-like source pre-encode.** RAISE raw → mild sharpening → JPEG q90–97 4:2:0, or HEIC. This closes the DSLR→phone domain gap.
-2. **Inpaint at a randomized generation scale.** The context crop around the mask is resized to the generator's native resolution, then resized back.
+2. **Inpaint at a randomized generation scale.** The context crop around the mask is resized to the generator's native resolution, then resized back. The crop is square when it fits. A mask longer than the photo's short side (a long scratch) gets a rectangular crop, which is fed to the generator at ~r² pixels with sides in multiples of 64 *(owner decision 2026-12-19)*.
 3. **Composite only the blend support** back onto the pre-encoded source.
 4. **Assertion:** `composite[~support] == source[~support]` bit-exact.
 5. **Global degradation** (contract augmentations) applied to the whole image.
 6. **Labels:** the support mask is resampled with the image, then reduced to a per-patch *edited fraction*.
 
-**Blend support** is the set of pixels with α > 0, including feathered transition pixels. It drives both the labels and the zero-diff assertion.
+**Blend support** is the set of pixels with α > 0, including feathered transition pixels. It drives both the labels and the zero-diff assertion. Outside the mask, feather α < 0.05 is set to 0, because those pixels round back to the source value and are not really edited *(owner decision 2026-12-19)*.
 **Blending** is randomized across hard paste, feather (truncated-Gaussian radius 2–15 px), and Poisson.
 **Negatives:**
 - pristine pre-encoded photos;

@@ -56,10 +56,22 @@ def test_validator_rejects_cross_split_splice_donor():
         validate_manifest(rows)
 
 
+def test_validator_rejects_source_outside_its_pools_split():
+    with pytest.raises(SplitLeakageError, match="ood_sources"):
+        validate_manifest([_row(pool="ood_sources")])  # OOD photo placed in train
+    with pytest.raises(SplitLeakageError, match="raise"):
+        validate_manifest([_row(split="test_ood", generator="flux_fill")])  # RAISE photo in OOD
+
+
+def test_validator_rejects_donor_missing_from_manifest():
+    with pytest.raises(SplitLeakageError, match="donor"):
+        validate_manifest([_row(kind="neg_splice", generator=None, donor_source_id="unlisted")])
+
+
 def test_validator_accepts_clean_manifest_and_hash_is_order_independent():
     rows = [
         _row(sample_id="1", source_id="a"),
-        _row(sample_id="2", source_id="b", kind="neg_splice", generator=None, donor_source_id="a"),
+        _row(sample_id="2", source_id="r0", kind="neg_splice", generator=None, donor_source_id="a"),
         _row(sample_id="3", source_id="c", split="test_ood", pool="ood_sources",
              generator="kandinsky"),
     ]

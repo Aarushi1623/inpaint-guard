@@ -22,10 +22,27 @@ def test_generate_full_only_changes_context_crop(rng):
     src = textured_image(rng)
     mask = blob_mask(rng, *src.shape[:2])
     full, meta = generate_full(src, mask, fake_generator, GEN, rng)
-    y0, x0, s = meta["crop"]
+    y0, x0, ch, cw = meta["crop"]
     outside = np.ones(src.shape[:2], bool)
-    outside[y0 : y0 + s, x0 : x0 + s] = False
+    outside[y0 : y0 + ch, x0 : x0 + cw] = False
     assert np.array_equal(full[outside], src[outside])
+
+
+def test_thin_scratch_is_fully_repainted_at_low_generation_scale():
+    """Every full-res mask pixel must be regenerated, or positives carry untouched pixels."""
+    src = np.full((600, 800, 3), 100, np.uint8)
+    mask = np.zeros((600, 800), bool)
+    mask[300:302, 250:550] = True  # 2 px scratch; crop 330-600 px -> 128 px is 2.6-4.7x down
+
+    def paint(rgb, m):
+        assert m.any(), "mask vanished at generator resolution"
+        out = rgb.copy()
+        out[m] = 250
+        return out
+
+    for seed in range(10):
+        full, _ = generate_full(src, mask, paint, GEN, np.random.default_rng(seed))
+        assert (full[mask] != 100).all(axis=-1).all()
 
 
 def test_context_box_contains_mask_plus_feather_margin(rng):
@@ -33,10 +50,31 @@ def test_context_box_contains_mask_plus_feather_margin(rng):
         r = np.random.default_rng(seed)
         src = textured_image(r)
         mask = blob_mask(r, *src.shape[:2])
-        y0, x0, s = context_box(mask, GEN, r)
+        y0, x0, ch, cw = context_box(mask, GEN, r)
+        assert ch == cw  # square whenever the mask fits
         ys, xs = np.nonzero(mask)
-        assert y0 <= max(0, ys.min() - 15) and y0 + s >= min(src.shape[0], ys.max() + 1 + 15)
-        assert x0 <= max(0, xs.min() - 15) and x0 + s >= min(src.shape[1], xs.max() + 1 + 15)
+        assert y0 <= max(0, ys.min() - 15) and y0 + ch >= min(src.shape[0], ys.max() + 1 + 15)
+        assert x0 <= max(0, xs.min() - 15) and x0 + cw >= min(src.shape[1], xs.max() + 1 + 15)
+
+
+def test_scratch_longer_than_short_side_gets_rectangular_crop(rng):
+    """A 360 px scratch on a 300 px-tall photo used to raise; now the crop is a rectangle."""
+    src = textured_image(rng, 300, 400)
+    mask = np.zeros((300, 400), bool)
+    mask[150:153, 20:380] = True
+    seen = {}
+
+    def gen(rgb, m):
+        seen["shape"] = m.shape
+        return fake_generator(rgb, m)
+
+    full, meta = generate_full(src, mask, gen, GenScaleConfig(gen_resolution=512), rng)
+    y0, x0, ch, cw = meta["crop"]
+    assert ch == 300 and cw == 390 and x0 <= 5 and x0 + cw >= 395  # bbox + 15 px margin
+    gh, gw = seen["shape"]
+    assert gh % 64 == gw % 64 == 0 and gh < gw  # keeps the crop's aspect for the generator
+    c = composite(src, full, mask, "feather", 15)
+    assert np.array_equal(c.image[~c.support], src[~c.support])
 
 
 def test_positive_end_to_end_without_degradation(rng):

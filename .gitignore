@@ -9,6 +9,7 @@ build/
 
 # data & artefacts never go in the repo (licensing: RAISE / Flux-dev are research-only)
 data/
+# !src/inpaint_guard/data/*.py
 artifacts/
 wandb/
 *.ckpt

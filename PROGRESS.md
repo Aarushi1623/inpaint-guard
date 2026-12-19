@@ -66,6 +66,26 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - [ ] Mask strategy (proposed: ~70% damage-shaped inside object masks, ~30% removal)
 - [ ] RAISE-1k vs RAISE-8k (adds `rawpy` for raw decoding)
 
+**2026-12-17: audit fix — split validator leakage holes**
+- `validate_manifest` now rejects a row whose split differs from `assign_split(source_id, pool)` (previously an OOD photo could sit in `train`, or a RAISE photo in `test_ood`).
+- Splice donors must appear in the manifest in the same split (previously an unlisted donor passed).
+- Tests: +2 (`test_validator_rejects_source_outside_its_pools_split`, `test_validator_rejects_donor_missing_from_manifest`); clean-manifest fixture now uses a source that hashes to `train`. `uv run pytest`: 95 passed.
+- Still open from the audit: thin-mask label noise (#2), Poisson cost (#3), long-scratch crop (#4, owner decision), HEIC fallback (#5), feather-band labels (#6, owner decision), decoder tests (#7).
+
+**2026-12-19: audit fixes #2, #3, #5, #7–#10**
+- #2 `inpaint_crop.py`: mask shrunk to generator res with BOX + `> 0` (any coverage), not NEAREST. Thin scratches no longer vanish; un-repainted-but-labelled mask pixels went 19% → 0% on a 4 px × 1000 px scratch. New test `test_thin_scratch_is_fully_repainted_at_low_generation_scale` (fails on the old code).
+- #3 `blending.py`: Poisson `splu` uses `permc_spec="MMD_AT_PLUS_A"`, 2–2.5× faster (1M px: 17.6 s → 7.2 s; 2.25M px: 65 s → 33 s). Still superlinear; marked `shortcut:`. A mask-size cap was not added, since it would change the blend mix.
+- #5: `pillow-heif` imported unconditionally (it's a required dep). Removed `HEIF_AVAILABLE`, the silent JPEG fallback, and the test skip.
+- #7 `imageio.py`: 16-bit PNGs are scaled to 8-bit, not clipped to white. `PREPROCESS_VERSION` 0.1.0 → 0.1.1. New `tests/test_imageio.py` (EXIF orientation, 16-bit).
+- #8: ruff clean (long lines wrapped, imports sorted, `ContractConfig` marked immutable for B008 in `pyproject.toml`).
+- #9: `_pick` reused in `inpaint_crop.py` and `blending.py` (same RNG draws, so determinism is unchanged).
+- #10: deleted the no-op `test_leakage_error_survives_python_O`.
+- `uv run pytest`: 97 passed. `uv run ruff check .`: clean.
+- Owner decided #4 and #6 the same day (both recorded in DESIGN.md §5):
+  - #4 rectangular crops: `context_box` returns `(y0, x0, h, w)`. It is square when the mask fits (same RNG draws as before). A mask longer than the short side gets a crop spanning the short side. `generate_full` feeds the generator ~r² px at the crop aspect, sides multiples of 64. `InpaintFn` is now any HxW, and meta `crop` is `[y0, x0, h, w]` plus `gen_size`. A 3200 px scratch on 4000×3000 used to raise; now the crop is 3000×3230 and the generator input 960×1088. New test `test_scratch_longer_than_short_side_gets_rectangular_crop`.
+  - #6 feather: outside the mask, alpha < `FEATHER_MIN_ALPHA` (0.05) is set to 0, while mask pixels keep any alpha, so an isolated mask pixel stays in the support. Unchanged-but-labelled band pixels went 2,792 → 0 (colour diff 20, r = 15). The feather-support test was rewritten, and `test_isolated_mask_pixel_stays_in_feather_support` was added.
+- Final: `uv run pytest`: 99 passed. `uv run ruff check .`: clean.
+
 ---
 
 ## Phase 1b: Generators, masks, dataset scripts ⏳

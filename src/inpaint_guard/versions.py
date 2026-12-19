@@ -5,5 +5,5 @@ pooling changes. Any of those can change the output for the same bytes, so cache
 results computed under the old logic must not be served (DESIGN.md §7).
 """
 
-PREPROCESS_VERSION = "0.1.0"
+PREPROCESS_VERSION = "0.1.1"  # 0.1.1: 16-bit PNGs scaled to 8-bit, not clipped
 PATCH_SIZE = 16  # px at the analysed image's native resolution (DESIGN.md §3)

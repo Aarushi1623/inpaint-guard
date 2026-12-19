@@ -34,3 +34,6 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "NPY"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["inpaint_guard.data.degradations.ContractConfig"]  # frozen dataclass

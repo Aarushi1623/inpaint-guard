@@ -67,10 +67,7 @@ def test_social_sim_caps_long_edge_and_never_upscales(rng):
 
 def test_heic_roundtrip(rng):
     from inpaint_guard.data.degradations import heic
-    from inpaint_guard.data.imageio import HEIF_AVAILABLE
 
-    if not HEIF_AVAILABLE:
-        pytest.skip("pillow-heif not installed")
     img = textured_image(rng)
     out = heic(img, 85)
     assert out.shape == img.shape and out.dtype == np.uint8

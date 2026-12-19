@@ -7,7 +7,7 @@ import pytest
 from conftest import blob_mask, fake_generator, textured_image
 from scipy.ndimage import binary_dilation
 
-from inpaint_guard.data.blending import BLEND_MODES
+from inpaint_guard.data.blending import BLEND_MODES, FEATHER_MIN_ALPHA
 from inpaint_guard.data.compositing import (
     LeakageError,
     assert_outside_support_identical,
@@ -54,17 +54,30 @@ def test_poisson_support_equals_mask(rng):
 
 
 @pytest.mark.parametrize("radius", [2, 5, 15])
-def test_feather_support_is_square_dilation_by_radius(rng, radius):
-    """Truncated Gaussian => support is exactly the mask dilated by a (2r+1)^2 square.
+def test_feather_support_is_mask_plus_visible_band(rng, radius):
+    """Support = mask + the part of the feather band where alpha >= FEATHER_MIN_ALPHA.
 
-    The labels therefore include the feathered transition band, as the owner decided.
+    It stays inside the (2r+1)^2 square dilation, still includes a transition band
+    (labels cover feathered pixels, as the owner decided), and drops the faint outer
+    ring whose pixels round back to the source.
     """
     src = textured_image(rng)
     mask = blob_mask(rng, *src.shape[:2])
     c = composite(src, fake_generator(src, mask), mask, "feather", radius)
-    expected = binary_dilation(mask, structure=np.ones((2 * radius + 1, 2 * radius + 1)))
-    assert np.array_equal(c.support, expected)
-    assert c.support.sum() > mask.sum()
+    square = binary_dilation(mask, structure=np.ones((2 * radius + 1, 2 * radius + 1)))
+    band = c.support & ~mask
+    assert (c.support[mask]).all() and not (c.support & ~square).any()
+    assert band.any() and (c.alpha[band] >= FEATHER_MIN_ALPHA).all()
+    if radius >= 5:
+        assert c.support.sum() < square.sum()  # the faint outer ring is gone
+
+
+def test_isolated_mask_pixel_stays_in_feather_support():
+    mask = np.zeros((40, 40), bool)
+    mask[20, 20] = True  # alpha here is ~0.006 at radius 15, below the band threshold
+    src = np.full((40, 40, 3), 100, np.uint8)
+    c = composite(src, np.full_like(src, 200), mask, "feather", 15)
+    assert c.support[20, 20]
 
 
 def test_assertion_catches_a_leak(rng):
@@ -76,12 +89,6 @@ def test_assertion_catches_a_leak(rng):
     bad[ys[0], xs[0], 0] ^= 1  # a single 1-LSB change
     with pytest.raises(LeakageError):
         assert_outside_support_identical(src, bad, mask)
-
-
-def test_leakage_error_survives_python_O():
-    # Must be a real exception class, not reliant on the `assert` statement.
-    assert issubclass(LeakageError, AssertionError)
-    assert LeakageError.__module__ == "inpaint_guard.data.compositing"
 
 
 def test_poisson_matches_boundary_and_gradients(rng):
