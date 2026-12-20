@@ -14,11 +14,15 @@ from inpaint_guard.data import generate as g
 from inpaint_guard.data.generators import GEN_RESOLUTION, block_mask
 from inpaint_guard.data.inpaint_crop import GenScaleConfig
 from inpaint_guard.data.masks import (
+    MAX_CONTEXT,
     MAX_MASK_PIXELS,
     MIN_GEN_STROKE,
     MIN_MASK_PIXELS,
+    REMOVE_PROMPT,
     damage_mask,
     plan_edits,
+    removal_mask,
+    split_people,
 )
 
 
@@ -28,7 +32,7 @@ def fake_finder(rgb):
     return [("car", m)]
 
 
-def fake_model(rgb, mask, prompt, seed):
+def fake_model(rgb, mask, prompt, seed, **_):
     return (255 - rgb).astype(np.uint8)  # changes every pixel, like a VAE
 
 
@@ -185,7 +189,7 @@ def test_strokes_stay_two_latent_blocks_wide_at_the_worst_generation_scale(shape
         m = damage_mask(region, shape, np.random.default_rng(seed))
         ys, xs = np.nonzero(m)
         extent = max(np.ptp(ys), np.ptp(xs)) + 1
-        side = min(extent * GenScaleConfig.context_range[1], max(min(hw), extent))
+        side = min(extent * MAX_CONTEXT, max(min(hw), extent))
         scale = min(GEN_RESOLUTION.values()) / max(side, GenScaleConfig.min_crop)
         width = 2 * distance_transform_edt(m).max()
         assert width * scale >= MIN_GEN_STROKE - 2  # -2: line rasterisation
@@ -197,3 +201,53 @@ def test_block_mask_survives_nearest_8x_downsampling():
     assert not m[::8, ::8].any()
     assert block_mask(m)[::8, ::8].any(axis=1).all()
     assert block_mask(m)[m].all()
+
+
+def test_people_are_cut_out_and_block_removals():
+    hw = (400, 600)
+    car, person = np.zeros(hw, bool), np.zeros(hw, bool)
+    car[100:300, 100:400] = True
+    person[50:350, 380:450] = True  # stands in front of the car's right end
+    objects, exclude, stats = split_people([("car", car), ("person", person)], hw)
+    assert [o for o, _ in objects] == ["car"]
+    assert not (objects[0][1] & exclude).any() and exclude[person].all()
+    assert stats == {"people": 1, "objects_dropped": 0, "objects_trimmed": 1,
+                     "removals_blocked": 1}
+    rng = np.random.default_rng(0)
+    edits = plan_edits(hw, objects, 50, rng, exclude) + plan_edits(hw, [], 20, rng, exclude)
+    assert edits and "remove" not in {e.edit for e in edits}
+    assert not any((e.mask & exclude).any() for e in edits)
+
+
+def test_removal_mask_has_a_wide_margin():
+    car = np.zeros((1000, 1000), bool)
+    car[300:700, 300:700] = True
+    grown = removal_mask(car)
+    assert grown[car].all()
+    assert grown[500, 300 - 18] and not grown[500, 300 - 24]  # 5% of 400 = 20 px, +-coarse grid
+
+
+def test_settings_reach_the_model_per_edit_type(dataset):
+    _, out = dataset
+    calls = []
+
+    def spy(rgb, mask, prompt, seed, guidance=None, negative=""):
+        calls.append((prompt, guidance, negative))
+        return fake_model(rgb, mask, prompt, seed)
+
+    g.make_samples(out, "sd2", spy, add_guidance=10.0)
+    recs = [json.loads(p.read_text()) for p in (out / "samples").iterdir()]
+    by_edit = {r["edit"]: r for r in recs}
+    assert by_edit["add"]["guidance"] == 10.0 and by_edit["hide"]["guidance"] is None
+    for prompt, guidance, negative in calls:
+        is_add = not prompt.startswith(("a clean", REMOVE_PROMPT))
+        assert (guidance == 10.0) == is_add
+        assert (negative == "car") == (prompt == REMOVE_PROMPT)
+
+
+def test_only_and_context_options(dataset, tmp_path):
+    _, out = dataset
+    g.make_samples(out, "sd2", fake_model, context=(1.2, 1.2), only=("add",))
+    recs = [json.loads(p.read_text()) for p in (out / "samples").iterdir()]
+    assert recs and {r["edit"] for r in recs} == {"add"}
+    assert all(r["context"] == [1.2, 1.2] for r in recs)

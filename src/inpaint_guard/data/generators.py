@@ -11,7 +11,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-Generator = Callable[[np.ndarray, np.ndarray, str, int], np.ndarray]
+# (rgb, mask, prompt, seed, *, guidance=None, negative="") -> rgb. guidance None = model default;
+# negative is added to NEGATIVE_PROMPT (e.g. the object being removed). LaMa ignores both.
+Generator = Callable[..., np.ndarray]
 
 # Flux Fill is not wired up yet: it is gated and needs quantization to fit in 16 GB.
 GEN_RESOLUTION = {"sd2": 512, "sdxl": 1024, "lama": 1024, "kandinsky": 768}
@@ -56,7 +58,7 @@ def _load_lama(device: str) -> Generator:
         cpp = torch._C.import_ir_module(unit, str(path), torch.device(device), {}, False)
         model = torch.jit._recursive.wrap_cpp_module(cpp).eval()
 
-    def run(rgb: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray:
+    def run(rgb, mask, prompt, seed, guidance=None, negative="") -> np.ndarray:
         x = torch.from_numpy(rgb.copy()).to(device).permute(2, 0, 1)[None].float() / 255
         m = torch.from_numpy(mask.copy()).to(device)[None, None].float()
         with torch.no_grad():
@@ -79,17 +81,19 @@ def _load_diffusion(repo: str, device: str, steps: int) -> Generator:
     ).to(device)
     pipe.set_progress_bar_config(disable=True)
 
-    def run(rgb: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray:
+    def run(rgb, mask, prompt, seed, guidance=None, negative="") -> np.ndarray:
         h, w = mask.shape
+        extra = {} if guidance is None else {"guidance_scale": guidance}
         out = pipe(
             prompt=f"{prompt}, {STYLE}" if prompt else STYLE,
-            negative_prompt=NEGATIVE_PROMPT,
+            negative_prompt=f"{negative}, {NEGATIVE_PROMPT}" if negative else NEGATIVE_PROMPT,
             image=Image.fromarray(rgb),
             mask_image=Image.fromarray(block_mask(mask).astype(np.uint8) * 255),
             height=h,
             width=w,
             num_inference_steps=steps,
             generator=torch.Generator("cpu").manual_seed(seed),
+            **extra,
         ).images[0]
         return np.asarray(out.convert("RGB"), dtype=np.uint8)
 

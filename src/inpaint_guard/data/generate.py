@@ -34,7 +34,13 @@ from inpaint_guard.data.generators import (
 )
 from inpaint_guard.data.imageio import load_rgb
 from inpaint_guard.data.inpaint_crop import GenScaleConfig
-from inpaint_guard.data.masks import Finder, load_finder, plan_edits
+from inpaint_guard.data.masks import (
+    MAX_CONTEXT,
+    Finder,
+    load_finder,
+    plan_edits,
+    split_people,
+)
 from inpaint_guard.data.pipeline import build_sample
 from inpaint_guard.data.splits import (
     ALLOWED_GENERATORS,
@@ -46,6 +52,8 @@ from inpaint_guard.data.splits import (
 )
 
 MAX_PIXELS = 12_000_000
+CONTEXT = (1.2, 2.0)  # crop side / mask side. Was (1.5, 4.0): edits came out 2-6x blurrier
+EDIT_TYPES = ("add", "hide", "remove", "retouch")
 AUTHENTIC_POOLS = {"phone_real", "car_damage"}  # never edited: calibration and false positives
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic"}
 
@@ -107,7 +115,7 @@ def prepare(
     """Save each source as a camera-like file and plan its edits. Returns the failure count."""
     for d in ("sources", "plans", "masks"):
         (out / d).mkdir(parents=True, exist_ok=True)
-    failed, found = 0, Counter()
+    failed, found, people = 0, Counter(), Counter()
     for source_id, ref in sources:
         plan_path = out / "plans" / f"{source_id}.json"
         if plan_path.exists():
@@ -136,7 +144,11 @@ def prepare(
 
         edits = []
         if pool not in AUTHENTIC_POOLS:
-            for i, e in enumerate(plan_edits(img.shape[:2], finder(img), masks_per_photo, rng)):
+            objects, exclude, stats = split_people(finder(img), img.shape[:2])
+            people.update(stats)
+            people["photos_with_people"] += stats["people"] > 0
+            planned = plan_edits(img.shape[:2], objects, masks_per_photo, rng, exclude)
+            for i, e in enumerate(planned):
                 name = f"{source_id}_{i}.png"
                 Image.fromarray(e.mask).save(out / "masks" / name)
                 edits.append(
@@ -151,6 +163,7 @@ def prepare(
         })
     if found:  # many "background" edits mean the finder sees few objects: try --min-score
         print("edits by object:", dict(found.most_common()))
+        print("people rule:", dict(people))
     return failed
 
 
@@ -204,8 +217,20 @@ def _pick_donor(plan: dict, plans: list[dict], rng: np.random.Generator) -> dict
     return fits[int(rng.integers(len(fits)))] if fits else None
 
 
-def make_samples(out: Path, name: str, generator: Generator | None, shard: str = "0/1") -> None:
-    """Positives for generator ``name``, or all negatives when ``name`` is 'none'."""
+def make_samples(
+    out: Path,
+    name: str,
+    generator: Generator | None,
+    shard: str = "0/1",
+    context: tuple[float, float] = CONTEXT,
+    add_guidance: float | None = None,
+    only: tuple[str, ...] = EDIT_TYPES,
+) -> None:
+    """Positives for generator ``name``, or all negatives when ``name`` is 'none'.
+
+    ``add_guidance`` applies to 'add' edits only (None = model default). ``only`` limits which
+    edit types are made, e.g. for a quick comparison of settings.
+    """
     for d in ("samples", "patches"):
         (out / d).mkdir(parents=True, exist_ok=True)
     plans = [_read_json(p) for p in sorted((out / "plans").glob("*.json"))]
@@ -220,7 +245,7 @@ def make_samples(out: Path, name: str, generator: Generator | None, shard: str =
 
         source = None
         for i, edit in enumerate(plan["edits"]):
-            if name in PROMPT_FREE and edit["edit"] == "add":
+            if edit["edit"] not in only or (name in PROMPT_FREE and edit["edit"] == "add"):
                 continue
             kinds = ("neg_resample", "neg_splice") if name == "none" else ("positive",)
             for kind in kinds:
@@ -239,12 +264,17 @@ def make_samples(out: Path, name: str, generator: Generator | None, shard: str =
                 res = GEN_RESOLUTION.get(name) or int(rng.choice([512, 1024]))
                 seed = int(rng.integers(2**31))
 
-                def inpaint(rgb, m, prompt=edit["prompt"], seed=seed):
-                    return generator(rgb, m, prompt, seed)
+                settings = {
+                    "guidance": add_guidance if edit["edit"] == "add" else None,
+                    "negative": edit["obj"] if edit["edit"] == "remove" else "",
+                }
+
+                def inpaint(rgb, m, prompt=edit["prompt"], seed=seed, kw=settings):
+                    return generator(rgb, m, prompt, seed, **kw)
 
                 sample = build_sample(
                     source, kind, rng, mask=mask, inpaint_fn=inpaint,
-                    gen_cfg=GenScaleConfig(gen_resolution=res),
+                    gen_cfg=GenScaleConfig(gen_resolution=res, context_range=tuple(context)),
                     donor=load_source(out, donor_plan) if donor_plan else None,
                     degrade=False,
                 )
@@ -253,7 +283,8 @@ def make_samples(out: Path, name: str, generator: Generator | None, shard: str =
                     donor_source_id=donor_plan["source_id"] if donor_plan else None, **base,
                 )
                 info = {k: edit[k] for k in ("edit", "shape", "obj", "prompt")}
-                _save_sample(out, row, info | {"seed": seed}, source, sample)
+                info |= {"seed": seed, "context": list(context), "guidance": settings["guidance"]}
+                _save_sample(out, row, info, source, sample)
 
 
 # ---------------------------------------------------------------- step 3: manifest
@@ -279,6 +310,11 @@ def main() -> None:
     p.add_argument("--min-score", type=float, default=0.1, help="object detector cutoff")
     s = sub.add_parser("sample")
     s.add_argument("--generator", choices=["none", *GEN_RESOLUTION], required=True)
+    s.add_argument("--context", type=float, nargs=2, default=CONTEXT, metavar=("LO", "HI"),
+                   help="crop side / mask side, drawn at random in [LO, HI]")
+    s.add_argument("--add-guidance", type=float, help="prompt strength for 'add' edits")
+    s.add_argument("--only", nargs="+", choices=EDIT_TYPES, default=EDIT_TYPES,
+                   help="make only these edit types")
     for q in (p, s):
         q.add_argument("--shard", default="0/1", help="i/n: do every n-th photo (one per GPU)")
         q.add_argument("--device", default="cuda")
@@ -295,7 +331,9 @@ def main() -> None:
             raise SystemExit(f"{failed} photo(s) failed; run the same command to retry them")
     elif a.cmd == "sample":
         gen = None if a.generator == "none" else load_generator(a.generator, a.device)
-        make_samples(a.out, a.generator, gen, a.shard)
+        if max(a.context) > MAX_CONTEXT:
+            raise SystemExit(f"--context above {MAX_CONTEXT} makes strokes too thin to draw")
+        make_samples(a.out, a.generator, gen, a.shard, a.context, a.add_guidance, tuple(a.only))
     else:
         print("manifest hash:", write_manifest(a.out))
 

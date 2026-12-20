@@ -3,7 +3,7 @@
 Running log of what's done, newest phase at the bottom. Claude appends here after each completed step.
 Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAUDE.md). This file records **what was built and verified**.
 
-**Current status:** Phase 1b: SD2 trial #1 showed invisible edits; masks reworked · **Next:** rerun the 50-photo SD2 trial on Kaggle into a new folder
+**Current status:** Phase 1b: trial #2 reviewed; crop, guidance, removal and people fixes made · **Next:** Kaggle trial #3: compare crop 1.5–4 vs 1.2–2 and guidance 7.5 vs 10 on the same 'add' edits
 
 ---
 
@@ -123,3 +123,16 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - Kaggle: the first trial's data was lost because persistence was off.
 - Not checked: whether SD2 now draws convincing scratches, and whether 0.1 finds real objects or junk on RAISE photos. Trial #2 answers both.
 - [ ] Trial #2: check the edits-per-object count and view the fakes before the full run
+
+**2026-12-21: SD2 trial #2 reviewed; fixes 1-4 (owner approved)**
+- Trial #2: 99 edits (21 add, 22 hide, 18 remove, 38 retouch); objects found for 62%. Wall hides and one car removal looked convincing. Problems: "add" edits rarely showed the damage, and edits were 2-6x blurrier than the photo. SD2 repainted a removed black car as a white car. "Phone" detections at 0.1 were people (a face, a hand, an umbrella).
+- Cause of the blur: crops were 1.5-4x the mask, shrunk to SD2's 512 px and scaled back up. With the band only a small part of the crop, SD2 copied the surroundings and ignored the prompt.
+- Fix 1: crop 1.2-2x the mask by default, with `sample --context LO HI`. Mask stroke width now uses a fixed worst case (`MAX_CONTEXT = 4`), so changing `--context` never changes the masks.
+- Fix 2: `sample --add-guidance` (prompt strength for 'add' edits only). Default stays the model's own (7.5 for SD2) until trial #3 decides.
+- Fix 3: removal masks add ~5% of the object's size (was 8 px); the object's name goes in the negative prompt.
+- Fix 4: the finder also detects people. `split_people` cuts them (plus 1% of the short side) out of every object and background mask; objects whose removal mask touches a person are not removed. prepare prints "people rule" counts.
+- `sample --only add ...` limits a run to some edit types, for quick comparisons. Samples record `context` and `guidance`.
+- Speed: margins use a coarse grid for large radii (error < radius/8 px). Planning a 12 MP photo with a person went 6.3 s -> 1.3 s on this laptop.
+- New tests: people rule, removal margin, per-edit settings reaching the model, `--only`/`--context`. `uv run pytest`: 122 passed. Ruff clean.
+- Not checked: real OWLv2 "person" detection quality, and whether guidance 10 or tighter crops make SD2 draw believable damage. Trial #3 answers this.
+- [ ] Trial #3: pick crop range and guidance by eye. If no setting gives believable damage, leave 'add' edits mainly to SDXL.

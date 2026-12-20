@@ -15,13 +15,15 @@ from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy.ndimage import maximum_filter
+from scipy.ndimage import distance_transform_edt
 
 from inpaint_guard.data.degradations import _pick
 from inpaint_guard.data.generators import GEN_RESOLUTION
 from inpaint_guard.data.inpaint_crop import GenScaleConfig
 
 LABELS = ("car", "phone", "chair", "sofa", "table", "wall")
+# Found only to be left alone: no edit touches a person (off-domain, and faces are off limits).
+PEOPLE = ("person",)
 P_REMOVE = 0.30
 # shortcut: caps Poisson at ~7 s per mask; raise it if edits on large objects are too rare.
 MAX_MASK_PIXELS = 1_000_000
@@ -41,6 +43,9 @@ RETOUCH_PROMPT = ""
 # A stroke must stay >= 2 latent blocks (16 px) wide where the generator paints, even for the
 # smallest generator resolution and the widest context crop. Thinner strokes come out as a blur.
 MIN_GEN_STROKE = 16
+# Widest crop `sample --context` may use. Fixed here, so masks never depend on that option and
+# every crop setting is compared on identical masks.
+MAX_CONTEXT = 4.0
 
 # rgb -> [(label, bool mask HxW)], best detection first
 Finder = Callable[[np.ndarray], list[tuple[str, np.ndarray]]]
@@ -67,7 +72,7 @@ def _walk(rng, y, x, length, jitter, steps) -> list[tuple[float, float]]:
 
 def stroke_width(extent: float, short_side: int) -> int:
     """Narrowest stroke (px) that keeps MIN_GEN_STROKE after the worst-case crop downscale."""
-    side = min(extent * GenScaleConfig.context_range[1], max(short_side, extent))
+    side = min(extent * MAX_CONTEXT, max(short_side, extent))
     side = max(side, GenScaleConfig.min_crop)
     return int(np.ceil(MIN_GEN_STROKE * side / min(GEN_RESOLUTION.values())))
 
@@ -107,6 +112,55 @@ def damage_mask(region: np.ndarray, shape: str, rng: np.random.Generator) -> np.
     return None
 
 
+def grow(mask: np.ndarray, radius: float) -> np.ndarray:
+    """Dilate by ``radius`` px (round). Works on the bounding box, so big photos stay fast."""
+    rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if rows.size == 0:
+        return mask.copy()
+    r = int(np.ceil(radius)) + 1
+    y0, x0 = max(0, rows[0] - r), max(0, cols[0] - r)
+    y1, x1 = min(mask.shape[0], rows[-1] + r + 1), min(mask.shape[1], cols[-1] + r + 1)
+    roi = mask[y0:y1, x0:x1]
+    # Margins need not be exact: big radii run on an f-times coarser grid (error < f px).
+    f = max(1, int(radius // 8))
+    h, w = roi.shape
+    ph, pw = -h % f, -w % f
+    small = np.pad(roi, ((0, ph), (0, pw))).reshape((h + ph) // f, f, (w + pw) // f, f)
+    near = distance_transform_edt(~small.any(axis=(1, 3))) <= radius / f
+    out = np.zeros_like(mask)
+    out[y0:y1, x0:x1] = near.repeat(f, 0).repeat(f, 1)[:h, :w] | roi
+    return out
+
+
+def removal_mask(obj: np.ndarray) -> np.ndarray:
+    """Object plus ~5% of its size. A tight object-shaped hole makes diffusion repaint the
+    object (trial #2 turned a black car into a white one)."""
+    return grow(obj, max(8.0, 0.05 * np.sqrt(obj.sum())))
+
+
+def split_people(
+    found: list[tuple[str, np.ndarray]], shape_hw: tuple[int, int]
+) -> tuple[list[tuple[str, np.ndarray]], np.ndarray, dict]:
+    """Cut people (plus a margin) out of every object. Returns (objects, no-edit zone, counts)."""
+    exclude = np.zeros(shape_hw, bool)
+    people = [m for label, m in found if label in PEOPLE]
+    for m in people:
+        exclude |= grow(m, max(16.0, 0.01 * min(shape_hw)))
+    objects, stats = [], {"people": len(people), "objects_dropped": 0, "objects_trimmed": 0,
+                          "removals_blocked": 0}
+    for label, m in found:
+        if label in PEOPLE:
+            continue
+        kept = m & ~exclude
+        if kept.sum() < MIN_MASK_PIXELS:
+            stats["objects_dropped"] += 1
+            continue
+        stats["objects_trimmed"] += int(kept.sum() < m.sum())
+        stats["removals_blocked"] += int((removal_mask(kept) & exclude).any())
+        objects.append((label, kept))
+    return objects, exclude, stats
+
+
 def _random_region(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
     """Background box, used when no object is found (fraudsters edit backgrounds too)."""
     bh, bw = int(h * rng.uniform(0.25, 0.5)), int(w * rng.uniform(0.25, 0.5))
@@ -121,12 +175,18 @@ def plan_edits(
     objects: list[tuple[str, np.ndarray]],
     n: int,
     rng: np.random.Generator,
+    exclude: np.ndarray | None = None,
 ) -> list[Edit]:
-    """Plan up to ``n`` edits. Every generator later reuses the same masks and prompts."""
+    """Plan up to ``n`` edits. Every generator later reuses the same masks and prompts.
+
+    ``exclude`` (people) is never edited: objects must already be cut by :func:`split_people`.
+    """
+    if exclude is None:
+        exclude = np.zeros(shape_hw, bool)
     removable = []
     for obj, m in objects:
-        grown = maximum_filter(m, size=17)  # 8 px margin, so no rim of the object survives
-        if MIN_MASK_PIXELS <= grown.sum() <= MAX_MASK_PIXELS:
+        grown = removal_mask(m)
+        if MIN_MASK_PIXELS <= grown.sum() <= MAX_MASK_PIXELS and not (grown & exclude).any():
             removable.append((obj, grown))
 
     edits = []
@@ -137,7 +197,7 @@ def plan_edits(
             continue
         shape = _pick(rng, list(ADD_PROMPTS))
         if not objects:
-            mask = damage_mask(_random_region(*shape_hw, rng), shape, rng)
+            mask = damage_mask(_random_region(*shape_hw, rng) & ~exclude, shape, rng)
             if mask is not None:
                 edits.append(Edit(mask, "retouch", shape, "background", RETOUCH_PROMPT))
             continue
@@ -151,7 +211,7 @@ def plan_edits(
     return edits
 
 
-def load_finder(device: str = "cuda", min_score: float = 0.1, top: int = 8) -> Finder:
+def load_finder(device: str = "cuda", min_score: float = 0.1, top: int = 16) -> Finder:
     """OWLv2 boxes -> SAM outlines. Runs on a 1024 px copy; masks are scaled back up."""
     import torch
     from transformers import SamModel, SamProcessor, pipeline
@@ -166,7 +226,7 @@ def load_finder(device: str = "cuda", min_score: float = 0.1, top: int = 8) -> F
         h, w = rgb.shape[:2]
         small = Image.fromarray(rgb)
         small.thumbnail((1024, 1024))
-        hits = detect(small, candidate_labels=list(LABELS), threshold=min_score)
+        hits = detect(small, candidate_labels=[*LABELS, *PEOPLE], threshold=min_score)
         hits = sorted(hits, key=lambda d: -d["score"])[:top]
         if not hits:
             return []

@@ -19,6 +19,7 @@ python -m inpaint_guard.data.generate sample   --out DS --generator sd2    # the
 python -m inpaint_guard.data.generate manifest --out DS                    # leakage check + counts
 ```
 Run the same command again to resume. `--shard 0/2` and `--shard 1/2` split the work over two GPUs.
+`sample` options for comparing settings: `--context LO HI` (crop size vs mask, default 1.2 2.0), `--add-guidance G` (prompt strength for "add" edits), `--only add` (make only some edit types).
 
 ## Layout
 ```
