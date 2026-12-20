@@ -3,7 +3,7 @@
 Running log of what's done, newest phase at the bottom. Claude appends here after each completed step.
 Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAUDE.md). This file records **what was built and verified**.
 
-**Current status:** Phase 1a done, awaiting owner review · LaMa added to the training generators · **Next:** run the 50-photo SD2 trial on Kaggle
+**Current status:** Phase 1b: SD2 trial #1 showed invisible edits; masks reworked · **Next:** rerun the 50-photo SD2 trial on Kaggle into a new folder
 
 ---
 
@@ -112,3 +112,14 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - [ ] Flux Fill wrapper (gated, needs quantization)
 - [ ] Choose the CC0 photo collection for Test-OOD
 - [ ] Review the trial's fakes by eye before generating the full set
+
+**2026-12-21: SD2 trial #1 reviewed; masks reworked (owner chose option A, "make it a convincing AI edit")**
+- What the trial showed: every edit fell back to "surface" (no object found), so prompts asked for dents on blossoms and people. Scratches came out as a blurred line, because a 20-30 px stroke shrank to 4-14 px at SD2's 512 px, only 1-2 of SD2's 8 px blocks. The prompt also read "surface surface".
+- `masks.py`: strokes are now brush bands, 3-8% of the object's size, and at least `stroke_width()`, which keeps >= 16 px (2 blocks) at the smallest generator resolution and widest crop. The generator draws the scratch inside the band; the whole band is the label. Cracks use 2-4 branches (was 3-6). Edits cover ~1-5% of a 12 MP photo.
+- No object found: only a `retouch` edit (empty prompt, content-aware fill) on the background; no damage drawn on sky or leaves. This replaces the "surface" fallback.
+- Finder cutoff 0.3 -> 0.1 by default, with `prepare --min-score`. prepare prints edits per object.
+- `generators.py`: diffusion prompts get ", realistic photo" plus a negative prompt (painting, cartoon, text, watermark, smudge, deformed).
+- New test: strokes stay >= 2 blocks wide at the worst generation scale. `uv run pytest`: 118 passed. Ruff clean.
+- Kaggle: the first trial's data was lost because persistence was off.
+- Not checked: whether SD2 now draws convincing scratches, and whether 0.1 finds real objects or junk on RAISE photos. Trial #2 answers both.
+- [ ] Trial #2: check the edits-per-object count and view the fakes before the full run

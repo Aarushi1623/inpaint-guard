@@ -8,10 +8,18 @@ import numpy as np
 import pytest
 from conftest import textured_image
 from PIL import Image
+from scipy.ndimage import distance_transform_edt
 
 from inpaint_guard.data import generate as g
-from inpaint_guard.data.generators import block_mask
-from inpaint_guard.data.masks import MAX_MASK_PIXELS, MIN_MASK_PIXELS, damage_mask, plan_edits
+from inpaint_guard.data.generators import GEN_RESOLUTION, block_mask
+from inpaint_guard.data.inpaint_crop import GenScaleConfig
+from inpaint_guard.data.masks import (
+    MAX_MASK_PIXELS,
+    MIN_GEN_STROKE,
+    MIN_MASK_PIXELS,
+    damage_mask,
+    plan_edits,
+)
 
 
 def fake_finder(rgb):
@@ -164,7 +172,23 @@ def test_edit_mix_and_background_fallback():
     edits = plan_edits((300, 400), [("car", obj)], 300, rng)
     share = sum(e.edit == "remove" for e in edits) / len(edits)
     assert 0.22 < share < 0.38
-    assert {e.obj for e in plan_edits((300, 400), [], 10, rng)} == {"surface"}
+    background = plan_edits((300, 400), [], 10, rng)
+    assert {(e.obj, e.edit, e.prompt) for e in background} == {("background", "retouch", "")}
+
+
+@pytest.mark.parametrize("shape", ["scratch", "crack"])
+@pytest.mark.parametrize("hw", [(3000, 4000), (600, 800)])
+def test_strokes_stay_two_latent_blocks_wide_at_the_worst_generation_scale(shape, hw):
+    """Thin strokes came out as a blurred line: the generator had < 2 blocks to draw in."""
+    region = np.ones(hw, bool)
+    for seed in range(5):
+        m = damage_mask(region, shape, np.random.default_rng(seed))
+        ys, xs = np.nonzero(m)
+        extent = max(np.ptp(ys), np.ptp(xs)) + 1
+        side = min(extent * GenScaleConfig.context_range[1], max(min(hw), extent))
+        scale = min(GEN_RESOLUTION.values()) / max(side, GenScaleConfig.min_crop)
+        width = 2 * distance_transform_edt(m).max()
+        assert width * scale >= MIN_GEN_STROKE - 2  # -2: line rasterisation
 
 
 def test_block_mask_survives_nearest_8x_downsampling():

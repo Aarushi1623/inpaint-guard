@@ -16,6 +16,9 @@ Generator = Callable[[np.ndarray, np.ndarray, str, int], np.ndarray]
 # Flux Fill is not wired up yet: it is gated and needs quantization to fit in 16 GB.
 GEN_RESOLUTION = {"sd2": 512, "sdxl": 1024, "lama": 1024, "kandinsky": 768}
 PROMPT_FREE = {"lama"}  # cannot add damage, only hide or remove
+# Steer diffusion models toward photographic output. LaMa ignores prompts.
+STYLE = "realistic photo"
+NEGATIVE_PROMPT = "painting, cartoon, illustration, drawing, text, watermark, smudge, deformed"
 
 _REPOS = {
     "sd2": "sd2-community/stable-diffusion-2-inpainting",  # stabilityai's own repo is gone
@@ -79,7 +82,8 @@ def _load_diffusion(repo: str, device: str, steps: int) -> Generator:
     def run(rgb: np.ndarray, mask: np.ndarray, prompt: str, seed: int) -> np.ndarray:
         h, w = mask.shape
         out = pipe(
-            prompt=prompt,
+            prompt=f"{prompt}, {STYLE}" if prompt else STYLE,
+            negative_prompt=NEGATIVE_PROMPT,
             image=Image.fromarray(rgb),
             mask_image=Image.fromarray(block_mask(mask).astype(np.uint8) * 255),
             height=h,

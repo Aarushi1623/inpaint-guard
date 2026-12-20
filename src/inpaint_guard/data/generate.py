@@ -107,7 +107,7 @@ def prepare(
     """Save each source as a camera-like file and plan its edits. Returns the failure count."""
     for d in ("sources", "plans", "masks"):
         (out / d).mkdir(parents=True, exist_ok=True)
-    failed = 0
+    failed, found = 0, Counter()
     for source_id, ref in sources:
         plan_path = out / "plans" / f"{source_id}.json"
         if plan_path.exists():
@@ -143,11 +143,14 @@ def prepare(
                     {"mask": name, "edit": e.edit, "shape": e.shape, "obj": e.obj,
                      "prompt": e.prompt}
                 )
+                found[e.obj] += 1
         _write_json(plan_path, {
             "source_id": source_id, "pool": pool, "split": assign_split(source_id, pool),
             "file": f"{source_id}{ext}", "crc": zlib.crc32(img.tobytes()),
             "hw": list(img.shape[:2]), "encode": encode, "edits": edits,
         })
+    if found:  # many "background" edits mean the finder sees few objects: try --min-score
+        print("edits by object:", dict(found.most_common()))
     return failed
 
 
@@ -273,6 +276,7 @@ def main() -> None:
     p.add_argument("--sources", type=Path, required=True, help="image folder or RAISE CSV")
     p.add_argument("--pool", choices=list(POOL_FRACTIONS), required=True)
     p.add_argument("--limit", type=int, help="use only the first N photos")
+    p.add_argument("--min-score", type=float, default=0.1, help="object detector cutoff")
     s = sub.add_parser("sample")
     s.add_argument("--generator", choices=["none", *GEN_RESOLUTION], required=True)
     for q in (p, s):
@@ -284,7 +288,7 @@ def main() -> None:
 
     if a.cmd == "prepare":
         sources = _shard(list_sources(a.sources)[: a.limit], a.shard)
-        finder = None if a.pool in AUTHENTIC_POOLS else load_finder(a.device)
+        finder = None if a.pool in AUTHENTIC_POOLS else load_finder(a.device, a.min_score)
         failed = prepare(a.out, sources, a.pool, finder)
         print(f"prepared {len(sources) - failed} of {len(sources)} photos")
         if failed:

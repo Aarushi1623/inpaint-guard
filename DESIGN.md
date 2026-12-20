@@ -60,7 +60,7 @@ Insurance and marketplace claims increasingly include real photos where generati
 | Test-FP / Calib | none (authentic) | Held-out real car-damage photos (CarDD) | FPR on real damage; set τ |
 
 - **LaMa** *(owner decision 2026-12-20)* adds a non-diffusion training generator, so the detector cannot rely on Stable Diffusion traces alone. It takes no prompt, so it only hides damage or removes objects. SD2 and SDXL make those edits too, so an edit type never identifies a generator.
-- Masks are object-anchored (cars, phones, furniture, walls), with damage/removal prompts: ~70% damage-shaped (half add damage, half hide it), ~30% removal. OWLv2 + SAM find the object; if none is found, a random background region is used. Masks are capped at 1M pixels.
+- Masks are object-anchored (cars, phones, furniture, walls), with damage/removal prompts: ~70% damage-shaped (half add damage, half hide it), ~30% removal. OWLv2 + SAM find the object (cutoff 0.1); if none is found, a random background region gets a prompt-free retouch instead of damage. Damage masks are brush bands, not exact outlines: the prompt makes the generator draw the damage inside the band, and every band is wide enough to cover >= 2 latent blocks (16 px) at the generator's resolution. The whole band is the label. Masks are capped at 1M pixels.
 - Samples are stored as source file + edited-pixel patch, before degradation. Training applies a fresh contract augmentation each time.
 - Splits are assigned **by source image ID** via a salted hash, and a validator rejects any source or generator leakage.
 - The split-manifest hash is logged to W&B.
