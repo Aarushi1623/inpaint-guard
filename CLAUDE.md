@@ -69,7 +69,7 @@ Standing rules and project spec. Read this at the start of every session.
   - Include **negative** samples: real-only images with hard-pasted **real** patches, so the model can't cheat by learning edge/seam detection.
   - Apply uniform JPEG recompression to the **entire image after compositing**, so compression history is uniform.
 - **Datasets & splits (zero generator/source leakage):**
-  - **Train generators:** SD2 inpainting, SDXL inpainting.
+  - **Train generators:** SD2 inpainting, SDXL inpainting, LaMa (hide/remove edits only: it takes no prompt).
   - **Held-out test generators:** Flux Fill, Kandinsky. These are never seen in training and run on **completely separate source photos**.
   - **Domain alignment:** uncompressed **RAISE** photos for clean backgrounds, plus object-anchored masks on cars, phones, furniture, and walls with damage/removal prompts (e.g. "deep scratch", "cracked screen", "repair dent").
   - Add a **real-world public car-damage dataset** to test false positives on authentic damage.
@@ -78,7 +78,7 @@ Standing rules and project spec. Read this at the start of every session.
 
 ## 5. Model & system architecture
 
-- **Model:** `SegFormer-B1` (ImageNet-pretrained), trained on **512 px crops** with contract augmentations (fits in 6–8 GB VRAM). **Native-resolution tiled inference** up to 12 MP.
+- **Model:** `SegFormer-B1` (ImageNet-pretrained), trained on **512 px crops** with contract augmentations (on a Kaggle 16 GB GPU; the owner's laptop has no NVIDIA GPU). **Native-resolution tiled inference** up to 12 MP.
 - **Ablation:** RGB-only vs. RGB + **SRM high-pass noise-residual branch**, to test whether high-frequency noise features survive JPEG 60.
 - **Stack:** Python (`uv`), PyTorch, FastAPI, Weights & Biases, Hugging Face Spaces deployment.
 - **C2PA fast-path:** check provenance first via `c2pa-python`. Bypass the ML model **only** when all three hold:

@@ -1,0 +1,175 @@
+"""Dataset generation end to end, with fake models standing in for the real ones."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+from conftest import textured_image
+from PIL import Image
+
+from inpaint_guard.data import generate as g
+from inpaint_guard.data.generators import block_mask
+from inpaint_guard.data.masks import MAX_MASK_PIXELS, MIN_MASK_PIXELS, damage_mask, plan_edits
+
+
+def fake_finder(rgb):
+    m = np.zeros(rgb.shape[:2], bool)
+    m[60:200, 80:260] = True
+    return [("car", m)]
+
+
+def fake_model(rgb, mask, prompt, seed):
+    return (255 - rgb).astype(np.uint8)  # changes every pixel, like a VAE
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    src, out = tmp_path / "src", tmp_path / "ds"
+    src.mkdir()
+    for i in range(6):
+        img = textured_image(np.random.default_rng(i), 300, 400)
+        Image.fromarray(img).save(src / f"p{i}.png")
+    assert g.prepare(out, g.list_sources(src), "raise", fake_finder) == 0
+    return src, out
+
+
+def _records(out):
+    return [json.loads(line) for line in (out / "manifest.jsonl").read_text().splitlines()]
+
+
+def test_full_run_rebuilds_samples_with_no_leak(dataset):
+    _, out = dataset
+    for name in ("none", "sd2", "lama"):
+        g.make_samples(out, name, fake_model)
+    digest = g.write_manifest(out)  # also validates the splits
+    records = _records(out)
+    assert {r["kind"] for r in records} >= {"positive", "neg_pristine", "neg_resample"}
+
+    for r in records:
+        plan = json.loads((out / "plans" / f"{r['source_id']}.json").read_text())
+        src = g.load_source(out, plan)
+        img, edit_map = g.load_sample(out, r)
+        if r["kind"] == "positive":
+            assert edit_map.sum() == r["meta"]["support_pixels"]
+            assert np.array_equal(img[edit_map == 0], src[edit_map == 0])
+            assert (img != src).any()
+        else:
+            assert edit_map.max() == 0
+            # A resample decoy may equal its source when the crop was only enlarged and shrunk.
+            if r["kind"] != "neg_resample":
+                assert (img != src).any() == (r["kind"] == "neg_splice")
+
+    # Re-running everything is a no-op: same files, same hash.
+    before = {p: p.stat().st_mtime_ns for p in (out / "patches").iterdir()}
+    for name in ("none", "sd2", "lama"):
+        g.make_samples(out, name, fake_model)
+    assert before == {p: p.stat().st_mtime_ns for p in (out / "patches").iterdir()}
+    assert g.write_manifest(out) == digest
+
+
+def test_saved_sample_equals_direct_pipeline_output(dataset, monkeypatch):
+    """The RGBA patch must reproduce build_sample() exactly, for every kind."""
+    _, out = dataset
+    direct = {}
+    real_save = g._save_sample
+
+    def spy(out_, row, extra, source=None, sample=None):
+        if sample is not None:
+            direct[row.sample_id] = sample
+        real_save(out_, row, extra, source, sample)
+
+    monkeypatch.setattr(g, "_save_sample", spy)
+    g.make_samples(out, "none", None)
+    g.make_samples(out, "sd2", fake_model)
+    g.write_manifest(out)
+    kinds = set()
+    for r in _records(out):
+        if r["sample_id"] in direct:
+            img, edit_map = g.load_sample(out, r)
+            assert np.array_equal(img, direct[r["sample_id"]].image)
+            assert np.array_equal(edit_map, direct[r["sample_id"]].edit_map)
+            kinds.add(r["kind"])
+    assert kinds == {"positive", "neg_resample", "neg_splice"}
+
+
+def test_sharding_gives_the_same_dataset(dataset, tmp_path):
+    src, out = dataset
+    other = tmp_path / "sharded"
+    g.prepare(other, g.list_sources(src), "raise", fake_finder)
+    g.make_samples(out, "sd2", fake_model)
+    for shard in ("1/2", "0/2"):
+        g.make_samples(other, "sd2", fake_model, shard)
+    files = [{p.name: p.read_bytes() for p in (d / "patches").iterdir()} for d in (out, other)]
+    assert files[0] == files[1]
+
+
+def test_lama_never_adds_damage_and_heldout_generator_skips_train(dataset):
+    _, out = dataset
+    g.make_samples(out, "lama", fake_model)
+    g.make_samples(out, "kandinsky", fake_model)  # RAISE photos only feed train/val/test_id
+    recs = [json.loads(p.read_text()) for p in (out / "samples").iterdir()]
+    assert recs and {r["generator"] for r in recs} == {"lama"}
+    assert "add" not in {r["edit"] for r in recs}
+
+
+def test_authentic_pool_keeps_original_bytes_and_makes_no_fakes(tmp_path):
+    src, out = tmp_path / "src", tmp_path / "ds"
+    src.mkdir()
+    Image.fromarray(textured_image(np.random.default_rng(0))).save(src / "a.jpg", quality=80)
+    g.prepare(out, g.list_sources(src), "car_damage", None)
+    assert (out / "sources" / "a.jpg").read_bytes() == (src / "a.jpg").read_bytes()
+    g.make_samples(out, "none", None)
+    g.write_manifest(out)
+    assert [r["kind"] for r in _records(out)] == ["neg_pristine"]
+
+
+def test_broken_photo_is_reported_and_retried(tmp_path):
+    src, out = tmp_path / "src", tmp_path / "ds"
+    src.mkdir()
+    (src / "bad.jpg").write_bytes(b"not an image")
+    assert g.prepare(out, g.list_sources(src), "raise", fake_finder) == 1
+    Image.fromarray(textured_image(np.random.default_rng(0), 300, 400)).save(src / "bad.jpg")
+    assert g.prepare(out, g.list_sources(src), "raise", fake_finder) == 0
+
+
+def test_changed_source_is_detected(dataset):
+    _, out = dataset
+    plan = json.loads(next((out / "plans").iterdir()).read_text())
+    with pytest.raises(RuntimeError, match="decodes differently"):
+        g.load_source(out, plan | {"crc": plan["crc"] ^ 1})
+
+
+def test_raise_csv_links(tmp_path):
+    f = tmp_path / "raise.csv"
+    f.write_text("File,NEF,TIFF\nr1,x,http://193.205.194.113/RAISE/TIFF/r1.TIF\n")
+    assert g.list_sources(f) == [("r1", "http://loki.disi.unitn.it/RAISE/TIFF/r1.TIF")]
+
+
+@pytest.mark.parametrize("shape", ["scratch", "crack", "blob"])
+def test_damage_masks_stay_on_the_object_and_under_the_cap(shape):
+    region = np.zeros((2400, 3000), bool)
+    region[200:2300, 300:2800] = True
+    for seed in range(5):
+        m = damage_mask(region, shape, np.random.default_rng(seed))
+        assert MIN_MASK_PIXELS <= m.sum() <= MAX_MASK_PIXELS
+        assert not (m & ~region).any()
+
+
+def test_edit_mix_and_background_fallback():
+    rng = np.random.default_rng(0)
+    obj = np.zeros((300, 400), bool)
+    obj[50:200, 50:250] = True
+    edits = plan_edits((300, 400), [("car", obj)], 300, rng)
+    share = sum(e.edit == "remove" for e in edits) / len(edits)
+    assert 0.22 < share < 0.38
+    assert {e.obj for e in plan_edits((300, 400), [], 10, rng)} == {"surface"}
+
+
+def test_block_mask_survives_nearest_8x_downsampling():
+    m = np.zeros((64, 64), bool)
+    m[:, 13:15] = True  # a 2 px scratch that nearest sampling would miss
+    assert not m[::8, ::8].any()
+    assert block_mask(m)[::8, ::8].any(axis=1).all()
+    assert block_mask(m)[m].all()

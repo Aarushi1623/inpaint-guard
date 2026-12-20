@@ -40,9 +40,14 @@ def test_validator_rejects_heldout_generator_in_train():
         validate_manifest([_row(generator="flux_fill")])
 
 
-def test_validator_rejects_train_generator_in_ood():
-    with pytest.raises(SplitLeakageError, match="sdxl"):
-        validate_manifest([_row(split="test_ood", pool="ood_sources", generator="sdxl")])
+@pytest.mark.parametrize("generator", ["sdxl", "lama"])
+def test_validator_rejects_train_generator_in_ood(generator):
+    with pytest.raises(SplitLeakageError, match=generator):
+        validate_manifest([_row(split="test_ood", pool="ood_sources", generator=generator)])
+
+
+def test_validator_accepts_lama_in_train():
+    validate_manifest([_row(generator="lama")])
 
 
 def test_validator_rejects_cross_split_splice_donor():

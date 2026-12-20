@@ -10,6 +10,16 @@ uv sync            # creates .venv, installs deps + dev group
 uv run pytest      # runs the pipeline + leakage tests
 ```
 
+## Generate the dataset (GPU machine)
+```bash
+pip install ".[gen]"
+python -m inpaint_guard.data.generate prepare  --out DS --sources RAISE_1k.csv --pool raise --limit 50
+python -m inpaint_guard.data.generate sample   --out DS --generator none   # all negatives
+python -m inpaint_guard.data.generate sample   --out DS --generator sd2    # then sdxl, lama
+python -m inpaint_guard.data.generate manifest --out DS                    # leakage check + counts
+```
+Run the same command again to resume. `--shard 0/2` and `--shard 1/2` split the work over two GPUs.
+
 ## Layout
 ```
 src/inpaint_guard/
@@ -22,6 +32,9 @@ src/inpaint_guard/
     negatives.py         # real-on-real splice decoys
     degradations.py      # phone pre-encode, JPEG/resize contract, social-media sim
     labels.py            # edit map -> per-16px-patch edited fraction
+    masks.py             # find objects (OWLv2 + SAM), draw damage / removal masks
+    generators.py        # SD2, SDXL, LaMa, Kandinsky behind one call (GPU)
+    generate.py          # dataset CLI: prepare -> sample -> manifest
     pipeline.py          # build_sample(): one training/eval sample end to end
     splits.py            # salted-hash split assignment + leakage validator
 tests/

@@ -6,11 +6,13 @@ from conftest import textured_image
 
 from inpaint_guard.data.degradations import (
     ContractConfig,
+    encode_heic,
     jpeg,
     phone_preencode,
     resize_pair,
     social_media_sim,
 )
+from inpaint_guard.data.imageio import load_rgb
 from inpaint_guard.data.labels import binarize, patch_fractions
 
 
@@ -66,15 +68,14 @@ def test_social_sim_caps_long_edge_and_never_upscales(rng):
 
 
 def test_heic_roundtrip(rng):
-    from inpaint_guard.data.degradations import heic
-
     img = textured_image(rng)
-    out = heic(img, 85)
+    out = load_rgb(encode_heic(img, 85))
     assert out.shape == img.shape and out.dtype == np.uint8
 
 
 def test_phone_preencode_changes_pixels_keeps_shape(rng):
     img = textured_image(rng)
-    out, meta = phone_preencode(img, rng)
+    data, meta = phone_preencode(img, rng)
+    out = load_rgb(data)
     assert out.shape == img.shape and meta["codec"] in {"jpeg", "heic"}
     assert not np.array_equal(out, img)

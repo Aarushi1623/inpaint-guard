@@ -3,7 +3,7 @@
 Running log of what's done, newest phase at the bottom. Claude appends here after each completed step.
 Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAUDE.md). This file records **what was built and verified**.
 
-**Current status:** Phase 1a done, awaiting owner review · **Next:** Phase 1b (generators, masks, dataset scripts)
+**Current status:** Phase 1a done, awaiting owner review · LaMa added to the training generators · **Next:** run the 50-photo SD2 trial on Kaggle
 
 ---
 
@@ -61,10 +61,10 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - Pylance strict mode reverted to default in VS Code user settings.
 
 **Open for Phase 1b (owner decisions pending)**
-- [ ] Car-damage dataset for Test-FP/Calib (CarDD vs alternatives)
-- [ ] Source photos for Test-OOD (separate raw dataset / own phone photos / CC0)
-- [ ] Mask strategy (proposed: ~70% damage-shaped inside object masks, ~30% removal)
-- [ ] RAISE-1k vs RAISE-8k (adds `rawpy` for raw decoding)
+- [x] Car-damage dataset for Test-FP/Calib: CarDD (2026-12-20)
+- [x] Source photos for Test-OOD: CC0 photos, no own phone photos (2026-12-20); exact collection to be chosen
+- [x] Mask strategy (approved 2026-12-20: ~70% damage-shaped inside object masks, ~30% removal)
+- [x] RAISE-1k, not 8k (2026-12-20) (adds `rawpy` for raw decoding)
 
 **2026-12-17: audit fix — split validator leakage holes**
 - `validate_manifest` now rejects a row whose split differs from `assign_split(source_id, pool)` (previously an OOD photo could sit in `train`, or a RAISE photo in `test_ood`).
@@ -89,4 +89,26 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 ---
 
 ## Phase 1b: Generators, masks, dataset scripts ⏳
-_Not started._
+**2026-12-20: LaMa added as a training generator (owner decision); fourth generator shortlisted**
+- Why: SD2 and SDXL are close relatives, so the detector could learn Stable Diffusion traces instead of AI edits in general.
+- `splits.py`: `lama` allowed in train / val / test_id and rejected in test_ood. DESIGN.md §5-6 and CLAUDE.md §4 updated.
+- `uv run pytest` equivalent in `.venv`: 101 passed. Ruff clean. The LaMa wrapper itself is not written yet.
+- Shortlist, judged by image decoder (a shared decoder means shared traces):
+  - Qwen-Image + InstantX inpainting ControlNet: own decoder, Apache-2.0, takes prompts. ~41 GB transformer, so it needs 4-bit on 16 GB; untested.
+  - SD3-medium + alimama inpainting ControlNet: 16-channel decoder, takes prompts, ~4 GB transformer + ~4 GB ControlNet. Gated, non-commercial research licence.
+  - Rejected: Kolors (decoder file identical to SDXL's), Z-Image (decoder config names flux-dev), FLUX.2 (Flux family), Moebius (decoder config matches SDXL's, no prompt).
+- [x] Fourth generator: skipped by owner. Training uses SD2, SDXL and LaMa.
+- [x] All GPU work moves to Kaggle (this laptop has no NVIDIA GPU). DESIGN.md updated.
+- `.gitignore`: `data/` also matched `src/inpaint_guard/data/`, so the pipeline could be missing from GitHub. Now `/data/`. Also ignores `.playwright-mcp/`.
+
+**2026-12-20: dataset generation code**
+- Owner decision: calibrate on CarDD only and limit the FPR claim to cars.
+- `masks.py`: OWLv2 + SAM object finder; scratch / crack / blob masks; ~70% damage-shaped, ~30% removal; background fallback.
+- `generators.py`: SD2, SDXL, LaMa and Kandinsky behind one call. The mask sent to diffusion models is grown to 8x8 blocks so thin scratches are repainted.
+- `generate.py`: resumable `prepare` / `sample` / `manifest` CLI with `--shard` for two GPUs, plus `load_sample()` for training.
+- `degradations.py`: `phone_preencode` now returns the encoded file, so the exact file can be stored.
+- Checked on this laptop (CPU): real LaMa on PyTorch 2.6 and 2.16; diffusion and detector wrappers with tiny random models. About 2-3 s of CPU work per 12 MP sample, excluding the model.
+- Not checked yet: real SD2 / SDXL / Kandinsky / OWLv2 / SAM weights, anything on a GPU, and the real RAISE CSV and TIFFs.
+- [ ] Flux Fill wrapper (gated, needs quantization)
+- [ ] Choose the CC0 photo collection for Test-OOD
+- [ ] Review the trial's fakes by eye before generating the full set

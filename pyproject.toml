@@ -11,6 +11,14 @@ dependencies = [
     "pillow-heif>=0.16", # HEIC decode (service input) + encode (phone-like pre-encode)
 ]
 
+[project.optional-dependencies]
+gen = [  # dataset generation on a GPU machine; Kaggle already ships torch
+    "torch>=2.2",
+    "diffusers>=0.30",
+    "transformers>=4.45",
+    "accelerate>=0.30",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
