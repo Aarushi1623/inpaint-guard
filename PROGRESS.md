@@ -3,7 +3,7 @@
 Running log of what's done, newest phase at the bottom. Claude appends here after each completed step.
 Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAUDE.md). This file records **what was built and verified**.
 
-**Current status:** Phase 1b: trial #3 showed SD2 rarely draws believable damage at any setting · **Next:** trial #4: SDXL on the same 'add' edits, plus a proper removal check
+**Current status:** Phase 1b: all pre-trial-#5 fixes made · **Next:** Kaggle trial #5 (SDXL strength 1.0 / 0.75 / 0.6 + removal and people check)
 
 ---
 
@@ -145,3 +145,35 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - Removal check inconclusive: the one image shown was a background edit (my viewer hard-coded "remove" in the title).
 - [ ] Trial #4: SDXL on the same 'add' edits; removal-only viewer; owner to decide on "phone" for RAISE
 - Trial #4 attempt: `/kaggle/working/ds3` was gone after a restart, so `sample` found no plans and silently did nothing. `make_samples` now raises "no plans ... run prepare first". New test; `uv run pytest`: 123 passed. Ruff clean.
+
+**2026-12-23: trial #4 reviewed (SD2 vs SDXL on the same 20 'add' edits; SD2 removals)**
+- prepare: 50 of 50 photos. Edits: background 46, wall 24, car 13, table 8, chair 5, phone 4. People rule: 218 people in 27 photos; 6 objects dropped, 29 trimmed, 30 removals blocked.
+- SDXL 'add': about 2 of 20 visible, and both look wrong: flat fills in the exact mask shape (a dark "stain", a grey band on a table). Others show nothing or speckle artifacts. SD2 again gave the best two (hole in stone, rubble in bricks). Exit rule: the generator is not the problem.
+- Removals (13, SD2): mostly convincing (cars by the fence, at the hotel, in the row; a table). Bad: removing a "wall" (ruins) hallucinates new buildings, and a drainpipe labelled "wall" left a dark blob. One wall removal was planned twice with the same mask.
+- People rule misses partial people: a "phone" stain landed on a hand, and an edit sat on a stroller next to a child. All 4 phone edits were again junk.
+- Saved as trial4.tar (241 MB).
+- [ ] Owner: how to handle 'add' edits; drop "phone" for RAISE; no removal of walls
+
+**2026-12-23: SDXL strength experiment (option B) + four fixes (owner approved)**
+- `sample --add-strength S`: 'add' edits only. Below 1, the generator starts from the noised original instead of pure noise, so damage builds on the real surface and the flat mask-shaped fills from trial #4 should not appear.
+- 'add' prompts now describe the whole crop ("close-up photo of a wall with a large dent").
+- Fixes: "phone" is not searched for in RAISE (`SKIP_LABELS`); walls are never removed (`NOT_REMOVABLE`); each object is removed at most once per photo; the people rule also detects "hand" and "child".
+- Tests: walls/once-only removal, phone skip, strength reaching the model for 'add' only. Removal-share test now plans one edit per photo. `uv run pytest`: 125 passed. Ruff clean.
+- Exit rule for trial #5: if no strength gives believable damage, fall back to option A (keep 'add' edits as subtle regenerations).
+- [ ] Trial #5 on Kaggle
+
+**2026-12-23: label and mask-quality fixes (owner approved, before trial #5)**
+- Owner's finding: objects labelled where none exist, and masks too small or oddly shaped.
+- Per-label detector cutoffs (`MIN_SCORE`): wall and people 0.1, objects 0.3. Replaces `prepare --min-score`. Each edit stores the detector score in the plan and sample.
+- `clean_object`: largest piece, holes filled. Strokes must lie >= 80% on the object (`MIN_INSIDE`). Damage only on objects >= 1% of the photo; smaller ones can still be removed.
+- SAM outlines are enlarged smoothly (bilinear, then threshold) instead of nearest-neighbour, which left ~4 px steps.
+- Tests: score reaches plan and sample, outline cleanup, strokes stay on the object, small objects get no damage. `uv run pytest`: 129 passed. Ruff clean. Planning a 12 MP photo: ~1.0 s.
+- Deeper review of trials #2-#4 (not fixed yet): SAM on a large "wall" box segments a thing inside it (drainpipe, fresco ornament); blob masks have spiky star outlines (per-vertex random radius); empty-prompt retouches still get "realistic photo" appended, which can invite new objects (the fin on the water); SD2 swaps one texture for another (cobbles -> bricks); RAISE gives few claim-like objects (walls 24, cars 13 of 54; 46 background edits; no phones).
+- [ ] Owner: extra fixes (SAM wall masks, smooth blobs, empty retouch prompt) and whether to add a claim-like photo source later
+
+**2026-12-23: SAM, blob and retouch fixes (owner approved)**
+- SAM returns 3 candidate outlines per box. `pick_outline` keeps the largest for surfaces (wall) and the best-scored one otherwise, and drops any outline filling < 25% of its box (SAM picked a thing inside the box, like the drainpipe).
+- Blob masks: smooth radius from 3 low harmonics on 64 corners (`blob_wobble`), instead of independent noise per corner (spiky stars).
+- Empty prompts (background retouch) stay empty; "realistic photo" is only added to real prompts.
+- Checked SAM multi-outline shapes with a tiny random SAM in a throwaway environment: candidates boxes x 3 x H x W, scores boxes x 3.
+- `uv run pytest`: 131 passed. Ruff clean.

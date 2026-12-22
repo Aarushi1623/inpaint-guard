@@ -19,7 +19,10 @@ from inpaint_guard.data.masks import (
     MIN_GEN_STROKE,
     MIN_MASK_PIXELS,
     REMOVE_PROMPT,
+    blob_wobble,
+    clean_object,
     damage_mask,
+    pick_outline,
     plan_edits,
     removal_mask,
     split_people,
@@ -29,7 +32,7 @@ from inpaint_guard.data.masks import (
 def fake_finder(rgb):
     m = np.zeros(rgb.shape[:2], bool)
     m[60:200, 80:260] = True
-    return [("car", m)]
+    return [("car", m, 0.9)]
 
 
 def fake_model(rgb, mask, prompt, seed, **_):
@@ -170,12 +173,15 @@ def test_damage_masks_stay_on_the_object_and_under_the_cap(shape):
 
 
 def test_edit_mix_and_background_fallback():
-    rng = np.random.default_rng(0)
     obj = np.zeros((300, 400), bool)
     obj[50:200, 50:250] = True
-    edits = plan_edits((300, 400), [("car", obj)], 300, rng)
+    edits = [
+        e for seed in range(300)
+        for e in plan_edits((300, 400), [("car", obj)], 1, np.random.default_rng(seed))
+    ]
     share = sum(e.edit == "remove" for e in edits) / len(edits)
     assert 0.22 < share < 0.38
+    rng = np.random.default_rng(0)
     background = plan_edits((300, 400), [], 10, rng)
     assert {(e.obj, e.edit, e.prompt) for e in background} == {("background", "retouch", "")}
 
@@ -209,7 +215,7 @@ def test_people_are_cut_out_and_block_removals():
     car[100:300, 100:400] = True
     person[50:350, 380:450] = True  # stands in front of the car's right end
     objects, exclude, stats = split_people([("car", car), ("person", person)], hw)
-    assert [o for o, _ in objects] == ["car"]
+    assert [o for o, *_ in objects] == ["car"] and objects[0][2] is None
     assert not (objects[0][1] & exclude).any() and exclude[person].all()
     assert stats == {"people": 1, "objects_dropped": 0, "objects_trimmed": 1,
                      "removals_blocked": 1}
@@ -231,17 +237,18 @@ def test_settings_reach_the_model_per_edit_type(dataset):
     _, out = dataset
     calls = []
 
-    def spy(rgb, mask, prompt, seed, guidance=None, negative=""):
-        calls.append((prompt, guidance, negative))
+    def spy(rgb, mask, prompt, seed, guidance=None, negative="", strength=None):
+        calls.append((prompt, guidance, negative, strength))
         return fake_model(rgb, mask, prompt, seed)
 
-    g.make_samples(out, "sd2", spy, add_guidance=10.0)
+    g.make_samples(out, "sd2", spy, add_guidance=10.0, add_strength=0.7)
     recs = [json.loads(p.read_text()) for p in (out / "samples").iterdir()]
     by_edit = {r["edit"]: r for r in recs}
     assert by_edit["add"]["guidance"] == 10.0 and by_edit["hide"]["guidance"] is None
-    for prompt, guidance, negative in calls:
-        is_add = not prompt.startswith(("a clean", REMOVE_PROMPT))
-        assert (guidance == 10.0) == is_add
+    assert by_edit["add"]["strength"] == 0.7 and by_edit["hide"]["strength"] is None
+    for prompt, guidance, negative, strength in calls:
+        is_add = prompt.startswith("close-up")
+        assert (guidance == 10.0) == is_add and (strength == 0.7) == is_add
         assert (negative == "car") == (prompt == REMOVE_PROMPT)
 
 
@@ -256,3 +263,73 @@ def test_only_and_context_options(dataset, tmp_path):
 def test_sample_fails_loudly_without_plans(tmp_path):
     with pytest.raises(FileNotFoundError, match="run prepare first"):
         g.make_samples(tmp_path / "missing", "sd2", fake_model)
+
+
+def test_walls_are_never_removed_and_objects_only_once():
+    hw = (300, 400)
+    wall, car = np.zeros(hw, bool), np.zeros(hw, bool)
+    wall[:, :150] = True
+    car[100:200, 250:350] = True
+    for seed in range(50):
+        edits = plan_edits(hw, [("wall", wall), ("car", car)], 6, np.random.default_rng(seed))
+        removed = [e.obj for e in edits if e.edit == "remove"]
+        assert "wall" not in removed and len(removed) == len(set(removed))
+
+
+def test_raise_never_looks_for_phones():
+    assert "phone" in g.SKIP_LABELS["raise"]
+
+
+def test_detector_score_reaches_plan_and_sample(dataset):
+    _, out = dataset
+    plan = json.loads(next((out / "plans").glob("*.json")).read_text())
+    assert plan["edits"] and {e["score"] for e in plan["edits"]} == {0.9}
+    g.make_samples(out, "sd2", fake_model)
+    assert {json.loads(p.read_text())["score"] for p in (out / "samples").iterdir()} == {0.9}
+
+
+def test_clean_object_keeps_largest_piece_and_fills_holes():
+    m = np.zeros((100, 100), bool)
+    m[10:60, 10:60] = True
+    m[30:35, 30:35] = False  # hole
+    m[80:85, 80:85] = True  # stray fragment
+    c = clean_object(m)
+    assert c[30:35, 30:35].all() and not c[80:85, 80:85].any()
+
+
+def test_strokes_stay_mostly_on_the_object():
+    region = np.zeros((1000, 1000), bool)
+    region[300:700, 300:700] = True
+    for shape in ("scratch", "crack", "blob"):
+        for seed in range(10):
+            m = damage_mask(region, shape, np.random.default_rng(seed))
+            assert m is None or not (m & ~region).any()
+
+
+def test_small_objects_get_no_damage_but_can_be_removed():
+    hw = (1000, 1000)
+    tiny = np.zeros(hw, bool)
+    tiny[500:550, 500:550] = True  # 0.25% of the photo
+    edits = [e for s in range(100)
+             for e in plan_edits(hw, [("chair", tiny, 0.5)], 1, np.random.default_rng(s))]
+    assert {e.edit for e in edits} == {"remove", "retouch"}
+    assert {e.score for e in edits if e.edit == "remove"} == {0.5}
+
+
+def test_blob_outline_is_smooth_not_spiky():
+    t = np.linspace(0, 2 * np.pi, 64, endpoint=False)
+    for seed in range(20):
+        r = blob_wobble(t, np.random.default_rng(seed))
+        assert 0.75 < r.min() and r.max() < 1.25
+        assert np.abs(np.diff(r, append=r[:1])).max() < 0.1  # old per-corner noise: up to 0.4
+
+
+def test_pick_outline_largest_for_walls_and_drops_things_inside_the_box():
+    whole, part, speck = (np.zeros((100, 100), bool) for _ in range(3))
+    whole[10:90, 10:90] = True
+    part[40:60, 40:60] = True
+    speck[45:50, 45:50] = True
+    c, box = np.stack([part, whole, speck]), [10, 10, 90, 90]
+    assert np.array_equal(pick_outline(c, np.array([0.9, 0.5, 0.1]), box, surface=True), whole)
+    assert np.array_equal(pick_outline(c, np.array([0.1, 0.9, 0.2]), box, surface=False), whole)
+    assert pick_outline(c, np.array([0.9, 0.5, 0.1]), box, surface=False) is None  # 6% of box

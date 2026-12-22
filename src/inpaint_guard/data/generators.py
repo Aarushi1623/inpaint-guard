@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-# (rgb, mask, prompt, seed, *, guidance=None, negative="") -> rgb. guidance None = model default;
+# (rgb, mask, prompt, seed, *, guidance=None, negative="", strength=None) -> rgb. None = model
+# default. strength < 1 starts from the noised original instead of pure noise;
 # negative is added to NEGATIVE_PROMPT (e.g. the object being removed). LaMa ignores both.
 Generator = Callable[..., np.ndarray]
 
@@ -58,7 +59,7 @@ def _load_lama(device: str) -> Generator:
         cpp = torch._C.import_ir_module(unit, str(path), torch.device(device), {}, False)
         model = torch.jit._recursive.wrap_cpp_module(cpp).eval()
 
-    def run(rgb, mask, prompt, seed, guidance=None, negative="") -> np.ndarray:
+    def run(rgb, mask, prompt, seed, guidance=None, negative="", strength=None) -> np.ndarray:
         x = torch.from_numpy(rgb.copy()).to(device).permute(2, 0, 1)[None].float() / 255
         m = torch.from_numpy(mask.copy()).to(device)[None, None].float()
         with torch.no_grad():
@@ -81,11 +82,14 @@ def _load_diffusion(repo: str, device: str, steps: int) -> Generator:
     ).to(device)
     pipe.set_progress_bar_config(disable=True)
 
-    def run(rgb, mask, prompt, seed, guidance=None, negative="") -> np.ndarray:
+    def run(rgb, mask, prompt, seed, guidance=None, negative="", strength=None) -> np.ndarray:
         h, w = mask.shape
         extra = {} if guidance is None else {"guidance_scale": guidance}
+        if strength is not None:
+            extra["strength"] = strength
         out = pipe(
-            prompt=f"{prompt}, {STYLE}" if prompt else STYLE,
+            # Empty stays empty: "realistic photo" alone invites new objects (a fin on water).
+            prompt=f"{prompt}, {STYLE}" if prompt else "",
             negative_prompt=f"{negative}, {NEGATIVE_PROMPT}" if negative else NEGATIVE_PROMPT,
             image=Image.fromarray(rgb),
             mask_image=Image.fromarray(block_mask(mask).astype(np.uint8) * 255),

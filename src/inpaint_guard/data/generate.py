@@ -35,6 +35,7 @@ from inpaint_guard.data.generators import (
 from inpaint_guard.data.imageio import load_rgb
 from inpaint_guard.data.inpaint_crop import GenScaleConfig
 from inpaint_guard.data.masks import (
+    LABELS,
     MAX_CONTEXT,
     Finder,
     load_finder,
@@ -54,7 +55,9 @@ from inpaint_guard.data.splits import (
 MAX_PIXELS = 12_000_000
 CONTEXT = (1.2, 2.0)  # crop side / mask side. Was (1.5, 4.0): edits came out 2-6x blurrier
 EDIT_TYPES = ("add", "hide", "remove", "retouch")
-AUTHENTIC_POOLS = {"phone_real", "car_damage"}  # never edited: calibration and false positives
+AUTHENTIC_POOLS = {"phone_real", "car_damage"}
+# Trials #2-#4: all 10 "phone" detections on RAISE were people, hands or leaves.
+SKIP_LABELS = {"raise": {"phone"}}  # never edited: calibration and false positives
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic"}
 
 
@@ -153,7 +156,7 @@ def prepare(
                 Image.fromarray(e.mask).save(out / "masks" / name)
                 edits.append(
                     {"mask": name, "edit": e.edit, "shape": e.shape, "obj": e.obj,
-                     "prompt": e.prompt}
+                     "prompt": e.prompt, "score": e.score}
                 )
                 found[e.obj] += 1
         _write_json(plan_path, {
@@ -224,12 +227,13 @@ def make_samples(
     shard: str = "0/1",
     context: tuple[float, float] = CONTEXT,
     add_guidance: float | None = None,
+    add_strength: float | None = None,
     only: tuple[str, ...] = EDIT_TYPES,
 ) -> None:
     """Positives for generator ``name``, or all negatives when ``name`` is 'none'.
 
-    ``add_guidance`` applies to 'add' edits only (None = model default). ``only`` limits which
-    edit types are made, e.g. for a quick comparison of settings.
+    ``add_guidance`` and ``add_strength`` apply to 'add' edits only (None = model default).
+    ``only`` limits which edit types are made, e.g. for a quick comparison of settings.
     """
     for d in ("samples", "patches"):
         (out / d).mkdir(parents=True, exist_ok=True)
@@ -268,6 +272,7 @@ def make_samples(
 
                 settings = {
                     "guidance": add_guidance if edit["edit"] == "add" else None,
+                    "strength": add_strength if edit["edit"] == "add" else None,
                     "negative": edit["obj"] if edit["edit"] == "remove" else "",
                 }
 
@@ -285,7 +290,9 @@ def make_samples(
                     donor_source_id=donor_plan["source_id"] if donor_plan else None, **base,
                 )
                 info = {k: edit[k] for k in ("edit", "shape", "obj", "prompt")}
-                info |= {"seed": seed, "context": list(context), "guidance": settings["guidance"]}
+                info["score"] = edit.get("score")  # plans before trial #5 have none
+                info |= {"seed": seed, "context": list(context), "guidance": settings["guidance"],
+                         "strength": settings["strength"]}
                 _save_sample(out, row, info, source, sample)
 
 
@@ -309,12 +316,13 @@ def main() -> None:
     p.add_argument("--sources", type=Path, required=True, help="image folder or RAISE CSV")
     p.add_argument("--pool", choices=list(POOL_FRACTIONS), required=True)
     p.add_argument("--limit", type=int, help="use only the first N photos")
-    p.add_argument("--min-score", type=float, default=0.1, help="object detector cutoff")
     s = sub.add_parser("sample")
     s.add_argument("--generator", choices=["none", *GEN_RESOLUTION], required=True)
     s.add_argument("--context", type=float, nargs=2, default=CONTEXT, metavar=("LO", "HI"),
                    help="crop side / mask side, drawn at random in [LO, HI]")
     s.add_argument("--add-guidance", type=float, help="prompt strength for 'add' edits")
+    s.add_argument("--add-strength", type=float,
+                   help="0-1, how much of 'add' edits is repainted (1 = from scratch)")
     s.add_argument("--only", nargs="+", choices=EDIT_TYPES, default=EDIT_TYPES,
                    help="make only these edit types")
     for q in (p, s):
@@ -326,7 +334,10 @@ def main() -> None:
 
     if a.cmd == "prepare":
         sources = _shard(list_sources(a.sources)[: a.limit], a.shard)
-        finder = None if a.pool in AUTHENTIC_POOLS else load_finder(a.device, a.min_score)
+        finder = None if a.pool in AUTHENTIC_POOLS else load_finder(
+            a.device,
+            labels=tuple(lb for lb in LABELS if lb not in SKIP_LABELS.get(a.pool, ())),
+        )
         failed = prepare(a.out, sources, a.pool, finder)
         print(f"prepared {len(sources) - failed} of {len(sources)} photos")
         if failed:
@@ -335,7 +346,8 @@ def main() -> None:
         gen = None if a.generator == "none" else load_generator(a.generator, a.device)
         if max(a.context) > MAX_CONTEXT:
             raise SystemExit(f"--context above {MAX_CONTEXT} makes strokes too thin to draw")
-        make_samples(a.out, a.generator, gen, a.shard, a.context, a.add_guidance, tuple(a.only))
+        make_samples(a.out, a.generator, gen, a.shard, a.context, a.add_guidance,
+                     a.add_strength, tuple(a.only))
     else:
         print("manifest hash:", write_manifest(a.out))
 
