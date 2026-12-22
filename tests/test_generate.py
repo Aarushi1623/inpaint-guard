@@ -251,3 +251,8 @@ def test_only_and_context_options(dataset, tmp_path):
     recs = [json.loads(p.read_text()) for p in (out / "samples").iterdir()]
     assert recs and {r["edit"] for r in recs} == {"add"}
     assert all(r["context"] == [1.2, 1.2] for r in recs)
+
+
+def test_sample_fails_loudly_without_plans(tmp_path):
+    with pytest.raises(FileNotFoundError, match="run prepare first"):
+        g.make_samples(tmp_path / "missing", "sd2", fake_model)

@@ -3,7 +3,7 @@
 Running log of what's done, newest phase at the bottom. Claude appends here after each completed step.
 Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAUDE.md). This file records **what was built and verified**.
 
-**Current status:** Phase 1b: trial #2 reviewed; crop, guidance, removal and people fixes made · **Next:** Kaggle trial #3: compare crop 1.5–4 vs 1.2–2 and guidance 7.5 vs 10 on the same 'add' edits
+**Current status:** Phase 1b: trial #3 showed SD2 rarely draws believable damage at any setting · **Next:** trial #4: SDXL on the same 'add' edits, plus a proper removal check
 
 ---
 
@@ -136,3 +136,12 @@ Decisions live in [DESIGN.md](DESIGN.md), and standing rules in [CLAUDE.md](CLAU
 - New tests: people rule, removal margin, per-edit settings reaching the model, `--only`/`--context`. `uv run pytest`: 122 passed. Ruff clean.
 - Not checked: real OWLv2 "person" detection quality, and whether guidance 10 or tighter crops make SD2 draw believable damage. Trial #3 answers this.
 - [ ] Trial #3: pick crop range and guidance by eye. If no setting gives believable damage, leave 'add' edits mainly to SDXL.
+
+**2026-12-21: SD2 trial #3 reviewed (crop 1.5-4 vs 1.2-2, guidance 7.5 vs 10, same 21 'add' edits and seeds)**
+- Guidance 7.5 vs 10: no visible difference in any of the ~21 rows. Keep the model default.
+- Crop: no consistent winner. Only ~4 of 21 edits showed damage: a chipped hole in stone (old crop), rubble in bricks and a crack in a fresco (new crop), and cartoonish white stripes on wood (old crop). New crops are sharper; old crops are blockier on large masks. Keep the 1.2-2 default.
+- Exit rule met: SD2 does not draw believable damage at any setting. Its 'add' samples remain valid positives (the pixels were regenerated), but convincing damage must come from SDXL. Not yet tested.
+- "Phone" at a 0.1 cutoff is still junk (an umbrella handle between two people); the people rule did not catch it.
+- Removal check inconclusive: the one image shown was a background edit (my viewer hard-coded "remove" in the title).
+- [ ] Trial #4: SDXL on the same 'add' edits; removal-only viewer; owner to decide on "phone" for RAISE
+- Trial #4 attempt: `/kaggle/working/ds3` was gone after a restart, so `sample` found no plans and silently did nothing. `make_samples` now raises "no plans ... run prepare first". New test; `uv run pytest`: 123 passed. Ruff clean.

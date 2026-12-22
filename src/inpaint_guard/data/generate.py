@@ -234,6 +234,8 @@ def make_samples(
     for d in ("samples", "patches"):
         (out / d).mkdir(parents=True, exist_ok=True)
     plans = [_read_json(p) for p in sorted((out / "plans").glob("*.json"))]
+    if not plans:  # a missing folder globs as empty; never "succeed" at doing nothing
+        raise FileNotFoundError(f"no plans in {out / 'plans'}: run prepare first")
     for plan in _shard(plans, shard):
         sid, split = plan["source_id"], plan["split"]
         base = {"source_id": sid, "pool": plan["pool"], "split": split}
